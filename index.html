@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>OData $metadata → Property Names (File Upload)</title>
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<style>
+  body { font: 14px/1.45 system-ui, -apple-system, Segoe UI, Roboto, Arial, sans-serif; margin: 24px; }
+  fieldset { border: 1px solid #ddd; padding: 12px 16px; margin: 0 0 16px; border-radius: 8px; }
+  label { display:block; margin:6px 0 4px; font-weight:600; }
+  input, select, button { font: inherit; padding:8px 10px; border:1px solid #bbb; border-radius:6px; }
+  button { cursor: pointer; background:#4f46e5; color:#fff; border:none; }
+  button.secondary { background:#0f766e; }
+  #status { margin:10px 0; color:#444; }
+  #error { color:#b91c1c; white-space:pre-wrap; }
+  #output { margin-top:16px; }
+  code { background:#f5f5f5; padding:1px 4px; border-radius:4px; }
+</style>
+</head>
+<body>
+
+<h1>$metadata → Property Names</h1>
+
+<fieldset>
+  <label for="file">Upload OData $metadata XML</label>
+  <input id="file" type="file" accept=".xml,application/xml,text/xml" />
+  <div id="status"></div>
+  <div id="error"></div>
+</fieldset>
+
+<fieldset id="entityFieldset" style="display:none;">
+  <label for="entitySel">Entity type</label>
+  <select id="entitySel"></select>
+  <button class="secondary" id="showBtn" style="margin-left:8px;">Show Properties</button>
+</fieldset>
+
+<div id="output"></div>
+
+<script>
+(() => {
+  const NS = {
+    edmx: "http://docs.oasis-open.org/odata/ns/edmx",
+    edm:  "http://docs.oasis-open.org/odata/ns/edm"
+  };
+
+  let metadataDoc = null;
+
+  const fileEl   = document.getElementById('file');
+  const statusEl = document.getElementById('status');
+  const errEl    = document.getElementById('error');
+  const outEl    = document.getElementById('output');
+  const entityFs = document.getElementById('entityFieldset');
+  const entitySel= document.getElementById('entitySel');
+  const showBtn  = document.getElementById('showBtn');
+
+  function nsResolver(prefix) { return NS[prefix] || null; }
+  function t(n){ return (n && (n.textContent || n.nodeValue || "")).trim(); }
+
+  fileEl.addEventListener('change', () => {
+    errEl.textContent = "";
+    outEl.innerHTML = "";
+    entitySel.innerHTML = "";
+    entityFs.style.display = "none";
+    metadataDoc = null;
+
+    const file = fileEl.files && fileEl.files[0];
+    if (!file) return;
+
+    statusEl.textContent = "Reading file: " + file.name + " …";
+    const fr = new FileReader();
+    fr.onload = () => {
+      try {
+        const parser = new DOMParser();
+        const xml = parser.parseFromString(fr.result, "application/xml");
+        const parseErr = xml.getElementsByTagName("parsererror")[0];
+        if (parseErr) throw new Error("XML parse error: " + parseErr.textContent);
+
+        metadataDoc = xml;
+
+        // Fill entity dropdown
+        const xp = "//edm:Schema/edm:EntityType/@Name";
+        const iter = xml.evaluate(xp, xml, nsResolver, XPathResult.ORDERED_NODE_ITERATOR_TYPE, null);
+        let node, names = [];
+        while ((node = iter.iterateNext())) names.push(t(node));
+        if (!names.length) throw new Error("No edm:EntityType entries found.");
+
+        names.sort((a,b)=>a.localeCompare(b, undefined, {sensitivity:'base'}));
+        names.forEach(n => {
+          const opt = document.createElement("option");
+          opt.value = opt.textContent = n;
+          entitySel.appendChild(opt);
+        });
+
+        entityFs.style.display = "";
+        statusEl.textContent = "Loaded. Select an Entity type and click “Show Properties”.";
+      } catch (e) {
+        statusEl.textContent = "";
+        errEl.textContent = (e.message || e.toString());
+      }
+    };
+    fr.onerror = () => {
+      statusEl.textContent = "";
+      errEl.textContent = "Failed to read file.";
+    };
+    fr.readAsText(file);
+  });
+
+  function runXslt(entityName) {
+    if (!metadataDoc) return;
+
+    // XSLT: list properties for selected entity, sorted by @Name
+    const xsltStr = `
+      <xsl:stylesheet version="1.0"
+        xmlns:xsl="http://www.w3.org/1999/XSL/Transform"
+        xmlns:edmx="http://docs.oasis-open.org/odata/ns/edmx"
+        xmlns:edm="http://docs.oasis-open.org/odata/ns/edm"
+        exclude-result-prefixes="edmx edm">
+        <xsl:param name="entityName"/>
+        <xsl:output method="html" indent="yes" />
+        <xsl:template match="/">
+          <div>
+            <h2 style="margin:0 0 8px 0;">Properties for <code><xsl:value-of select="$entityName"/></code></h2>
+            <ol>
+              <xsl:for-each select="//edm:EntityType[@Name=$entityName]/edm:Property">
+                <xsl:sort select="@Name" data-type="text" order="ascending"/>
+                <li><code><xsl:value-of select="@Name"/></code></li>
+              </xsl:for-each>
+            </ol>
+          </div>
+        </xsl:template>
+      </xsl:stylesheet>
+    `;
+    const parser = new DOMParser();
+    const xsltDoc = parser.parseFromString(xsltStr, "application/xml");
+    const proc = new XSLTProcessor();
+    proc.importStylesheet(xsltDoc);
+    proc.setParameter(null, "entityName", entityName);
+
+    const frag = proc.transformToFragment(metadataDoc, document);
+    outEl.innerHTML = "";
+    outEl.appendChild(frag);
+  }
+
+  showBtn.addEventListener('click', () => runXslt(entitySel.value));
+})();
+</script>
+</body>
+</html>
